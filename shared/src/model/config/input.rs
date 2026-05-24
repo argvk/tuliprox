@@ -82,6 +82,31 @@ macro_rules! check_provider_scheme_url {
     };
 }
 
+/// Validates a MAC address in the canonical `XX:XX:XX:XX:XX:XX` format.
+/// Accepts lowercase and uppercase hex; rejects any other separator or length.
+pub fn is_valid_mac_address(mac: &str) -> bool {
+    let bytes = mac.as_bytes();
+    // 6 octets * 2 hex chars + 5 separators = 17
+    if bytes.len() != 17 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        match i % 3 {
+            0 | 1 => {
+                if !b.is_ascii_hexdigit() {
+                    return false;
+                }
+            }
+            _ => {
+                if b != b':' {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[derive(
     Debug,
     Copy,
@@ -108,6 +133,7 @@ pub enum InputType {
     Emby,
     Jellyfin,
     Plex,
+    Stalker,
 }
 
 impl InputType {
@@ -119,6 +145,7 @@ impl InputType {
 
     pub fn is_library(&self) -> bool { matches!(self, Self::Library) }
     pub fn is_media_server(&self) -> bool { matches!(self, Self::Emby | Self::Jellyfin | Self::Plex) }
+    pub fn is_stalker(&self) -> bool { matches!(self, Self::Stalker) }
 }
 
 #[derive(
@@ -452,6 +479,8 @@ pub struct ConfigInputDto {
     #[serde(default, skip_serializing_if = "is_blank_optional_string")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "is_blank_optional_string")]
+    pub mac_address: Option<String>,
+    #[serde(default, skip_serializing_if = "is_blank_optional_string")]
     pub persist: Option<String>,
     #[serde(default = "default_as_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -492,6 +521,7 @@ impl Default for ConfigInputDto {
             epg: None,
             username: None,
             password: None,
+            mac_address: None,
             persist: None,
             enabled: default_as_true(),
             options: None,
@@ -534,6 +564,7 @@ impl ConfigInputDto {
             InputType::Emby => InputType::Emby,
             InputType::Jellyfin => InputType::Jellyfin,
             InputType::Plex => InputType::Plex,
+            InputType::Stalker => InputType::Stalker,
         };
     }
 
@@ -631,7 +662,80 @@ impl ConfigInputDto {
                     )));
                 }
             }
-            InputType::M3u | InputType::Xtream | InputType::M3uBatch | InputType::XtreamBatch | InputType::Library => {}
+            InputType::M3u
+            | InputType::Xtream
+            | InputType::M3uBatch
+            | InputType::XtreamBatch
+            | InputType::Library
+            | InputType::Stalker => {}
+        }
+
+        Ok(())
+    }
+
+    fn prepare_stalker_input(&mut self) -> Result<(), TuliproxError> {
+        if !self.input_type.is_stalker() {
+            return Ok(());
+        }
+
+        let trimmed_url = self.url.trim();
+        if trimmed_url.is_empty() {
+            return Err(TuliproxError::ConfigInput(format!(
+                "url is mandatory for stalker input (input: {})",
+                self.name
+            )));
+        }
+        if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
+            return Err(TuliproxError::ConfigInput(format!(
+                "stalker input url must start with http:// or https:// (input: {})",
+                self.name
+            )));
+        }
+        if trimmed_url.starts_with(BATCH_SCHEME_PREFIX) {
+            return Err(TuliproxError::ConfigInput(format!(
+                "stalker input does not support batch:// URLs (input: {})",
+                self.name
+            )));
+        }
+
+        let mac = match self.mac_address.as_ref().map(|s| s.trim()) {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => {
+                return Err(TuliproxError::ConfigInput(format!(
+                    "mac_address is mandatory for stalker input (input: {})",
+                    self.name
+                )));
+            }
+        };
+        if !is_valid_mac_address(&mac) {
+            return Err(TuliproxError::ConfigInput(format!(
+                "mac_address must match the format XX:XX:XX:XX:XX:XX (input: {})",
+                self.name
+            )));
+        }
+        self.mac_address = Some(mac.to_ascii_uppercase());
+
+        if self.aliases.as_ref().is_some_and(|aliases| !aliases.is_empty()) {
+            return Err(TuliproxError::ConfigInput(format!(
+                "stalker input does not support aliases (input: {})",
+                self.name
+            )));
+        }
+        if self.staged.as_ref().is_some_and(|staged| staged.enabled) {
+            return Err(TuliproxError::ConfigInput(format!(
+                "stalker input does not support staged inputs (input: {})",
+                self.name
+            )));
+        }
+        if self.media_server.is_some() {
+            return Err(TuliproxError::ConfigInput(format!(
+                "stalker input does not support media_server configuration (input: {})",
+                self.name
+            )));
+        }
+
+        if self.max_connections == 0 {
+            self.max_connections = 1;
         }
 
         Ok(())
@@ -663,6 +767,7 @@ impl ConfigInputDto {
         }
         if self.enabled {
             self.prepare_media_server_input()?;
+            self.prepare_stalker_input()?;
         }
         if self.url.starts_with(PROVIDER_SCHEME_PREFIX)
             && matches!(self.input_type, InputType::M3uBatch | InputType::XtreamBatch)
@@ -769,6 +874,8 @@ impl ConfigInputDto {
         }
     }
 
+    pub fn mac_address(&self) -> Option<&str> { self.mac_address.as_deref() }
+
     // Neue ausgelagerte Methode für die URL-Generierung
     fn generate_auto_epg_url(&self) -> Result<String, String> {
         let get_creds = || {
@@ -829,6 +936,13 @@ impl ConfigInputDto {
         if let Some(mut epg) = self.epg.take() {
             if self.input_type == InputType::Library {
                 warn!("EPG is not supported for library inputs {}, skipping", self.name);
+                self.epg = None;
+                return Ok(());
+            }
+            if self.input_type == InputType::Stalker {
+                // Stalker EPG is fetched directly from the portal during ingestion;
+                // explicit epg.sources entries are ignored to keep behaviour predictable.
+                warn!("EPG sources are not used for stalker inputs '{}'; portal EPG is fetched in-process", self.name);
                 self.epg = None;
                 return Ok(());
             }
@@ -1763,5 +1877,98 @@ mod tests {
         let mut dto = ConfigInputOptionsDto { resolve_filter: None, ..ConfigInputOptionsDto::default() };
         dto.prepare(None).expect("None filter should prepare successfully");
         assert!(dto.t_resolve_filter.is_none());
+    }
+
+    #[test]
+    fn mac_address_validation_accepts_canonical_form() {
+        assert!(is_valid_mac_address("00:1A:79:AB:CD:EF"));
+        assert!(is_valid_mac_address("aa:bb:cc:dd:ee:ff"));
+        assert!(!is_valid_mac_address("00-1A-79-AB-CD-EF"));
+        assert!(!is_valid_mac_address("001A79ABCDEF"));
+        assert!(!is_valid_mac_address("00:1A:79:AB:CD"));
+        assert!(!is_valid_mac_address("00:1A:79:AB:CD:EFG"));
+        assert!(!is_valid_mac_address(""));
+    }
+
+    #[test]
+    fn stalker_input_requires_mac_address() {
+        let mut dto = ConfigInputDto {
+            name: "stalker_no_mac".intern(),
+            input_type: InputType::Stalker,
+            url: "https://portal.example".to_string(),
+            ..ConfigInputDto::default()
+        };
+        let err = prepare_dto(&mut dto).expect_err("mac_address is required");
+        assert!(err.to_string().contains("mac_address is mandatory"), "Error: {err}");
+    }
+
+    #[test]
+    fn stalker_input_rejects_invalid_mac_address() {
+        let mut dto = ConfigInputDto {
+            name: "stalker_bad_mac".intern(),
+            input_type: InputType::Stalker,
+            url: "https://portal.example".to_string(),
+            mac_address: Some("not-a-mac".to_string()),
+            ..ConfigInputDto::default()
+        };
+        let err = prepare_dto(&mut dto).expect_err("invalid mac rejected");
+        assert!(err.to_string().contains("XX:XX:XX:XX:XX:XX"), "Error: {err}");
+    }
+
+    #[test]
+    fn stalker_input_rejects_missing_url() {
+        let mut dto = ConfigInputDto {
+            name: "stalker_no_url".intern(),
+            input_type: InputType::Stalker,
+            url: String::new(),
+            mac_address: Some("00:1A:79:AB:CD:EF".to_string()),
+            ..ConfigInputDto::default()
+        };
+        let err = prepare_dto(&mut dto).expect_err("url is required");
+        assert!(err.to_string().contains("url is mandatory"), "Error: {err}");
+    }
+
+    #[test]
+    fn stalker_input_normalises_mac_to_uppercase_and_defaults_connections_limit() {
+        let mut dto = ConfigInputDto {
+            name: "stalker_ok".intern(),
+            input_type: InputType::Stalker,
+            url: "https://portal.example".to_string(),
+            mac_address: Some("aa:bb:cc:dd:ee:ff".to_string()),
+            ..ConfigInputDto::default()
+        };
+        prepare_dto(&mut dto).expect("valid stalker input prepares");
+        assert_eq!(dto.mac_address.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+        // Stalker portals typically allow exactly one concurrent session per MAC.
+        assert_eq!(dto.max_connections, 1);
+    }
+
+    #[test]
+    fn stalker_input_rejects_aliases() {
+        let mut dto = ConfigInputDto {
+            name: "stalker_alias".intern(),
+            input_type: InputType::Stalker,
+            url: "https://portal.example".to_string(),
+            mac_address: Some("00:1A:79:AB:CD:EF".to_string()),
+            aliases: Some(vec![ConfigInputAliasDto {
+                id: 1,
+                name: "alias_1".intern(),
+                url: "https://other.example".to_string(),
+                ..ConfigInputAliasDto::default()
+            }]),
+            ..ConfigInputDto::default()
+        };
+        let err = prepare_dto(&mut dto).expect_err("stalker rejects aliases");
+        assert!(err.to_string().contains("does not support aliases"), "Error: {err}");
+    }
+
+    #[test]
+    fn input_type_helpers_recognise_stalker() {
+        assert!(InputType::Stalker.is_stalker());
+        assert!(!InputType::Stalker.is_xtream());
+        assert!(!InputType::Stalker.is_m3u());
+        assert!(!InputType::Stalker.uses_standard_input_url());
+        assert!(!InputType::Stalker.is_media_server());
+        assert!(!InputType::Stalker.is_library());
     }
 }

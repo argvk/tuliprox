@@ -565,6 +565,11 @@ pub async fn persist_input_playlist(app_config: &Arc<AppConfig>, input: &ConfigI
             }
             (playlist, None)
         }
+        InputType::Stalker => {
+            // Stalker playlists are persisted via the Xtream layout (provider_id-keyed B+Tree)
+            // because Stalker channels and VOD entries normalize into XtreamPlaylistItem.
+            persist_input_xtream_playlist(app_config, &storage_path, playlist).await
+        }
     }
 }
 
@@ -614,6 +619,16 @@ pub async fn load_input_playlist(ctx: &PlaylistProcessingContext, input: &Config
                 Ok(Box::new(MediaServerDiskPlaylistSource::new(app_config, &file_path).await))
             } else {
                 let groups = load_input_media_server_playlist(app_config, &file_path).await?;
+                Ok(Box::new(MemoryPlaylistSource::new(groups)))
+            }
+        }
+        InputType::Stalker => {
+            // Stalker playlists ride the Xtream repository (provider_id-keyed B+Tree).
+            if disk_based_processing {
+                Ok(Box::new(XtreamDiskPlaylistSource::new(app_config, &storage_path).await))
+            } else {
+                let clusters_to_load = if let Some(c) = clusters { c } else { &XTREAM_CLUSTER };
+                let groups = load_input_xtream_playlist(app_config, &storage_path, clusters_to_load).await?;
                 Ok(Box::new(MemoryPlaylistSource::new(groups)))
             }
         }

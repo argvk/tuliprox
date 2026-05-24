@@ -26,6 +26,7 @@ pub fn StagedInputView(props: &StagedInputViewProps) -> Html {
                 InputType::Emby => "LABEL.EMBY",
                 InputType::Jellyfin => "LABEL.JELLYFIN",
                 InputType::Plex => "LABEL.PLEX",
+                InputType::Stalker => "LABEL.STALKER",
             };
             html! {
                 <div class="tp__staged-input-view">

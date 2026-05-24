@@ -190,7 +190,11 @@ async fn prepare_generic_stream_metadata(
                 ProbeStorageKind::Xtream,
             )
         }
-        InputType::Emby | InputType::Jellyfin | InputType::Plex => return Ok(PreparedGenericProbeOutcome::Noop),
+        InputType::Emby | InputType::Jellyfin | InputType::Plex | InputType::Stalker => {
+            // Stalker provider streams are minted per-request via create_link and are not
+            // backed by a persistent on-disk playlist; generic probing is N/A.
+            return Ok(PreparedGenericProbeOutcome::Noop);
+        }
     };
 
     if !db_path.exists() {

@@ -1034,6 +1034,7 @@ mod tests {
             epg: Option::default(),
             username: None,
             password: None,
+            mac_address: None,
             persist: None,
             enabled: true,
             input_type: InputType::Xtream, // You can use a default value here

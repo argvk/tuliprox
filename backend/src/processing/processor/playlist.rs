@@ -32,7 +32,7 @@ use crate::{
         PlaylistSource,
     },
     utils::{
-        debug_if_enabled, epg, log_memory_snapshot, m3u, trace_if_enabled, xtream,
+        debug_if_enabled, epg, log_memory_snapshot, m3u, stalker, trace_if_enabled, xtream,
         StepMeasure, StepMeasureCallback,
     },
 };
@@ -555,6 +555,11 @@ async fn playlist_download_from_input(
                 0,
                 0,
             ),
+            InputType::Stalker => {
+                let (p, e, persisted) = stalker::download_stalker_playlist(app_config, client, input).await;
+                let stalker_error_count = e.len();
+                (p, e, persisted, 0, stalker_error_count)
+            }
         }
     };
 

@@ -305,6 +305,7 @@ pub struct ConfigInput {
     pub epg: Option<EpgConfig>,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub mac_address: Option<String>,
     pub persist: Option<String>,
     pub enabled: bool,
     pub options: Option<ConfigInputOptions>,
@@ -489,6 +490,7 @@ impl ConfigInput {
         self.options.as_ref().map_or(default, |o| o.has_all_flags(flags))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn prepare_media_server_input(&self) -> Result<(), TuliproxError> {
         if !self.input_type.is_media_server() {
             return Ok(());
@@ -587,7 +589,12 @@ impl ConfigInput {
                     )));
                 }
             }
-            InputType::M3u | InputType::Xtream | InputType::M3uBatch | InputType::XtreamBatch | InputType::Library => {}
+            InputType::M3u
+            | InputType::Xtream
+            | InputType::M3uBatch
+            | InputType::XtreamBatch
+            | InputType::Library
+            | InputType::Stalker => {}
         }
 
         Ok(())
@@ -717,6 +724,7 @@ impl ConfigInput {
             epg: self.epg.clone(),
             username: alias.username.clone(),
             password: alias.password.clone(),
+            mac_address: self.mac_address.clone(),
             persist: self.persist.clone(),
             enabled: self.enabled,
             options: self.options.clone(),
@@ -805,6 +813,7 @@ impl From<&ConfigInputDto> for ConfigInput {
             epg: dto.epg.as_ref().map(EpgConfig::from),
             username: dto.username.clone(),
             password: dto.password.clone(),
+            mac_address: dto.mac_address.clone(),
             persist: dto.persist.clone(),
             enabled: dto.enabled,
             options: Some(options),

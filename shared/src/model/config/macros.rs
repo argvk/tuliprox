@@ -78,6 +78,10 @@ macro_rules! check_input_credentials {
                 // Media-server credentials live in the dedicated media_server block; detailed
                 // validation happens in ConfigInputDto/ConfigInput prepare methods.
             }
+            InputType::Stalker => {
+                // Stalker credentials (URL + mac_address) are validated in
+                // ConfigInputDto::prepare_stalker_input.
+            }
         }
     };
 }
@@ -119,7 +123,7 @@ macro_rules! check_input_connections {
                     }
                 }
             }
-            InputType::Library | InputType::Emby | InputType::Jellyfin | InputType::Plex => {}
+            InputType::Library | InputType::Emby | InputType::Jellyfin | InputType::Plex | InputType::Stalker => {}
         }
     };
 }
